@@ -2,10 +2,16 @@ name: Build
 
 on:
   push:
-    branches: ["*"]
-    tags: ["*"]
+    branches: ["**"]
+    tags: ["**"]
+    paths-ignore:
+      - "*.txt"
+      - "*.md"
   pull_request:
-    branches: ["*"]
+    branches: ["**"]
+    paths-ignore:
+      - "*.txt"
+      - "*.md"
 
 jobs:
   build-linux:
@@ -66,7 +72,7 @@ jobs:
     name: Release
     if: startsWith(github.ref, 'refs/tags/')
     needs: [build-linux]
-    runs-on: ${{ (github.event.repository.fork || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || 'self-hosted' }}
+    runs-on: ${{ github.event.repository.fork && 'ubuntu-latest' || 'self-hosted' }}
     permissions:
       contents: write
 

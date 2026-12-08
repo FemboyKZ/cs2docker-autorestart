@@ -1,4 +1,4 @@
-# vim: set sts=2 ts=8 sw=2 tw=99 et ft=python:
+# vim: set sts=4 ts=8 sw=4 tw=99 et ft=python:
 import os
 
 for sdk_target in MMSPlugin.sdk_targets:
@@ -11,7 +11,6 @@ for sdk_target in MMSPlugin.sdk_targets:
 
     binary.compiler.cxxincludes += [
         os.path.join(builder.sourcePath, "src"),
-        # Needed by the generated *.pb.h (they include <google/protobuf/...>).
         os.path.join(sdk["path"], "thirdparty", "protobuf-3.21.8", "src"),
     ]
 
@@ -40,7 +39,6 @@ for sdk_target in MMSPlugin.sdk_targets:
 
     # Only the protos needed for CCSUsrMsg/CUserMessageTextMsg chat output.
     # usermessages.proto -> networkbasetypes.proto -> network_connection.proto + valveextensions.proto
-    # (google/protobuf/descriptor.proto is a protoc well-known type, resolved automatically)
     protoc_builder = builder.tools.Protoc(
         protoc=sdk_target.protoc,
         sources=[
