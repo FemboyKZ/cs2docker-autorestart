@@ -13,18 +13,13 @@
 
 #include <chrono>
 #include <csignal>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <string>
-#include <filesystem>
-#ifndef _WIN32
 #include <unistd.h>
-#endif
 
 namespace fs = std::filesystem;
 
@@ -32,15 +27,16 @@ namespace fs = std::filesystem;
 
 AutoRestartPlugin g_AutoRestartPlugin;
 
-IVEngineServer2 *g_pEngineServer2 = nullptr;
-IGameEventSystem *g_gameEventSystem = nullptr;
+IGameEventSystem *g_pGameEventSystem = nullptr;
 
 PLUGIN_EXPOSE(AutoRestartPlugin, g_AutoRestartPlugin);
 
 static const char *kBuildVersionFile = "/watchdog/cs2/latest.txt";
 static const char *kLayersDir = "/watchdog/layers";
+static const double kCheckInterval = 10.0;        // seconds
 static const double kVersionCheckInterval = 60.0; // seconds
 static const int kWatcherIntervalSeconds = 30;
+static const double kFrameStallSeconds = 30.0;
 static const int kQuitTimeoutSeconds = 60;
 
 // Shutdown can wedge after plugins unload, and cs2docker relaunches only on exit. Survives unload: the .so is nodelete.
@@ -98,11 +94,11 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 {
 	PLUGIN_SAVEVARS();
 
-	GET_V_IFACE_CURRENT(GetEngineFactory, g_pEngineServer2, IVEngineServer2, SOURCE2ENGINETOSERVER_INTERFACE_VERSION);
+	GET_V_IFACE_CURRENT(GetEngineFactory, g_pEngineServer, IVEngineServer2, SOURCE2ENGINETOSERVER_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_pSource2Server, ISource2Server, SOURCE2SERVER_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetServerFactory, g_pSource2GameClients, IServerGameClients, SOURCE2GAMECLIENTS_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetEngineFactory, g_pNetworkServerService, INetworkServerService, NETWORKSERVERSERVICE_INTERFACE_VERSION);
-	GET_V_IFACE_ANY(GetEngineFactory, g_gameEventSystem, IGameEventSystem, GAMEEVENTSYSTEM_INTERFACE_VERSION);
+	GET_V_IFACE_ANY(GetEngineFactory, g_pGameEventSystem, IGameEventSystem, GAMEEVENTSYSTEM_INTERFACE_VERSION);
 	GET_V_IFACE_ANY(GetEngineFactory, g_pNetworkMessages, INetworkMessages, NETWORKMESSAGES_INTERFACE_VERSION);
 
 	const char *buildVer = std::getenv("build_ver");
@@ -115,13 +111,29 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 
 	m_pluginVersions = ReadPluginVersions();
 
-	// UTC, HH:mm or HH:mm:ss
+	m_warned = false;
+	m_quitting = false;
+	m_scheduledRestartNeeded = false;
+	m_outOfDate = false;
+	m_hasDailyRestart = false;
+	m_dailyRestartSeconds = 0;
+	m_lastDailyRestartDay = -1;
+	// The boot map's StartupServer already fired.
+	m_startupCount = late ? 1 : 0;
+	// Hibernation is reported only on change.
+	m_hibernating = late && CountHumanPlayers() == 0;
+	m_lastFrameTime = 0.0;
+	m_stopWatcher = false;
+	m_lastCheckTime = -kCheckInterval;
+	m_lastVersionCheckTime = -kVersionCheckInterval;
+
 	const char *dailyStr = std::getenv("daily_restart_time");
 	if (dailyStr && *dailyStr)
 	{
-		int hh = 0, mm = 0, ss = 0;
-		int n = std::sscanf(Trim(dailyStr).c_str(), "%d:%d:%d", &hh, &mm, &ss);
-		if (n >= 2 && hh >= 0 && hh < 24 && mm >= 0 && mm < 60 && ss >= 0 && ss < 60)
+		std::string daily = Trim(dailyStr);
+		int hh = 0, mm = 0, ss = 0, used = 0;
+		int n = std::sscanf(daily.c_str(), "%d:%d%n:%d%n", &hh, &mm, &used, &ss, &used);
+		if (n >= 2 && daily[used] == '\0' && hh >= 0 && hh < 24 && mm >= 0 && mm < 60 && ss >= 0 && ss < 60)
 		{
 			m_dailyRestartSeconds = hh * 3600 + mm * 60 + ss;
 			m_hasDailyRestart = true;
@@ -131,12 +143,14 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 			int secOfDay = static_cast<int>(now % 86400);
 			m_lastDailyRestartDay = (secOfDay >= m_dailyRestartSeconds) ? today : today - 1;
 		}
+		else
+		{
+			Warning("[AutoRestart] daily_restart_time '%s' is not HH:mm or HH:mm:ss (UTC), daily restart is off.\n", daily.c_str());
+		}
 	}
 
-	// The boot map's StartupServer already fired.
 	if (late)
 	{
-		m_startupCount = 1;
 		Msg("[AutoRestart] Late load detected; %d player(s) currently connected.\n", CountHumanPlayers());
 	}
 
@@ -144,10 +158,6 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 	m_StartupServer.Add(g_pNetworkServerService);
 	m_ClientDisconnect.Add(g_pSource2GameClients);
 	m_ServerHibernationUpdate.Add(g_pSource2Server);
-
-	// 0.0 forces a check on the first frame
-	m_lastCheckTime = 0.0;
-	m_lastVersionCheckTime = -kVersionCheckInterval;
 
 	m_watcherThread = std::thread(&AutoRestartPlugin::WatcherLoop, this);
 
@@ -200,51 +210,7 @@ std::map<std::string, std::string> AutoRestartPlugin::ReadPluginVersions() const
 	return versions;
 }
 
-bool AutoRestartPlugin::VersionFileUnchanged(const std::string &path)
-{
-	std::error_code ec;
-	auto mt = fs::last_write_time(path, ec);
-	if (ec)
-	{
-		return false;
-	}
-	auto it = m_versionMtimes.find(path);
-	if (it != m_versionMtimes.end() && it->second == mt)
-	{
-		return true;
-	}
-	m_versionMtimes[path] = mt;
-	return false;
-}
-
-bool AutoRestartPlugin::IsServerOutOfDate()
-{
-	if (!VersionFileUnchanged(kBuildVersionFile))
-	{
-		std::string latestBuild = ReadFileTrimmed(kBuildVersionFile);
-		if (!latestBuild.empty() && m_buildVersion != latestBuild)
-		{
-			return true;
-		}
-	}
-
-	for (const auto &[name, startupVer] : m_pluginVersions)
-	{
-		std::string path = std::string(kLayersDir) + "/" + name + "/latest.txt";
-		if (VersionFileUnchanged(path))
-		{
-			continue;
-		}
-		std::string current = ReadFileTrimmed(path);
-		if (!current.empty() && current != startupVer)
-		{
-			return true;
-		}
-	}
-	return false;
-}
-
-bool AutoRestartPlugin::IsOutOfDateSnapshot() const
+bool AutoRestartPlugin::IsServerOutOfDate() const
 {
 	std::string latestBuild = ReadFileTrimmed(kBuildVersionFile);
 	if (!latestBuild.empty() && m_buildVersion != latestBuild)
@@ -263,6 +229,15 @@ bool AutoRestartPlugin::IsOutOfDateSnapshot() const
 	return false;
 }
 
+bool AutoRestartPlugin::RestartPending()
+{
+	if (!m_outOfDate)
+	{
+		m_outOfDate = IsServerOutOfDate();
+	}
+	return m_outOfDate || m_scheduledRestartNeeded;
+}
+
 bool AutoRestartPlugin::CheckDailyRestart() const
 {
 	if (!m_hasDailyRestart || m_scheduledRestartNeeded)
@@ -277,12 +252,12 @@ bool AutoRestartPlugin::CheckDailyRestart() const
 	return today > m_lastDailyRestartDay && secOfDay >= m_dailyRestartSeconds;
 }
 
-int AutoRestartPlugin::CountHumanPlayers() const
+int AutoRestartPlugin::CountHumanPlayers(int excludeSlot) const
 {
 	int count = 0;
 	for (int i = 0; i < ABSOLUTE_PLAYER_LIMIT; i++)
 	{
-		if (g_pEngineServer2->GetPlayerNetInfo(CPlayerSlot(i)) != nullptr)
+		if (i != excludeSlot && g_pEngineServer->GetPlayerNetInfo(CPlayerSlot(i)) != nullptr)
 		{
 			count++;
 		}
@@ -302,24 +277,33 @@ void AutoRestartPlugin::PrintToChatAll(const char *msg)
 	data->set_dest(HUD_PRINTTALK);
 	data->add_param(msg);
 
-	CRecipientFilter filter;
+	CBroadcastRecipientFilter filter;
 	filter.MakeReliable();
-	for (int i = 0; i < ABSOLUTE_PLAYER_LIMIT; i++)
-	{
-		if (g_pEngineServer2->GetPlayerNetInfo(CPlayerSlot(i)) != nullptr)
-		{
-			filter.AddRecipient(CPlayerSlot(i));
-		}
-	}
 
-	g_gameEventSystem->PostEventAbstract(-1, false, &filter, pNetMsg, data, 0);
+	g_pGameEventSystem->PostEventAbstract(-1, false, &filter, pNetMsg, data, 0);
 
 	delete data;
 }
 
+void AutoRestartPlugin::Quit(const char *reason)
+{
+	if (m_quitting)
+	{
+		return;
+	}
+	m_quitting = true;
+	Msg("[AutoRestart] %s, shutting down server.\n", reason);
+	ArmQuitWatchdog();
+	g_pEngineServer->ServerCommand("quit");
+}
+
 void AutoRestartPlugin::CheckAndRestart()
 {
-	bool isDailyRestartDue = CheckDailyRestart();
+	if (CheckDailyRestart())
+	{
+		m_scheduledRestartNeeded = true;
+		m_lastDailyRestartDay = static_cast<int>(std::time(nullptr) / 86400);
+	}
 
 	if (!m_outOfDate)
 	{
@@ -331,32 +315,21 @@ void AutoRestartPlugin::CheckAndRestart()
 		}
 	}
 
-	if (!(isDailyRestartDue || m_scheduledRestartNeeded || m_outOfDate))
+	if (!m_scheduledRestartNeeded && !m_outOfDate)
 	{
 		return;
 	}
 
-	if (isDailyRestartDue && !m_scheduledRestartNeeded)
-	{
-		m_scheduledRestartNeeded = true;
-		m_lastDailyRestartDay = static_cast<int>(std::time(nullptr) / 86400);
-	}
-
 	int numPlayers = CountHumanPlayers();
-
-	bool scheduled = isDailyRestartDue || m_scheduledRestartNeeded;
-	const char *reason = scheduled ? "Scheduled daily restart" : "Server update";
-
 	if (numPlayers == 0)
 	{
-		Msg("[AutoRestart] %s: server empty, shutting down server.\n", reason);
-		ArmQuitWatchdog();
-		g_pEngineServer2->ServerCommand("quit");
+		Quit(m_scheduledRestartNeeded ? "Scheduled daily restart, server empty" : "Server update, server empty");
 	}
-	else if (!m_restartNeeded)
+	else if (!m_warned)
 	{
-		m_restartNeeded = true;
-		Msg("[AutoRestart] %s: %d player(s) online, will restart once empty or at next map change.\n", reason, numPlayers);
+		m_warned = true;
+		Msg("[AutoRestart] %s: %d player(s) online, will restart once empty or at next map change.\n",
+			m_scheduledRestartNeeded ? "Scheduled daily restart" : "Server update", numPlayers);
 		PrintToChatAll("The server will restart once the server is empty or at the next map change!");
 	}
 }
@@ -366,12 +339,16 @@ KHook::Return<void> AutoRestartPlugin::Hook_GameFrame(ISource2Server *, bool sim
 	double now = Plat_FloatTime();
 	m_lastFrameTime.store(now);
 
-	if (now - m_lastCheckTime < 10.0)
+	if (now - m_lastCheckTime < kCheckInterval)
 	{
 		return {KHook::Action::Ignore};
 	}
 
 	m_lastCheckTime = now;
+	if (m_hibernating && CountHumanPlayers() > 0)
+	{
+		m_hibernating = false;
+	}
 	CheckAndRestart();
 
 	return {KHook::Action::Ignore};
@@ -382,21 +359,9 @@ KHook::Return<void> AutoRestartPlugin::Hook_StartupServer(INetworkServerService 
 {
 	// The first call is the boot map.
 	m_startupCount++;
-	if (m_startupCount <= 1)
+	if (m_startupCount > 1 && RestartPending())
 	{
-		return {KHook::Action::Ignore};
-	}
-
-	if (!m_outOfDate)
-	{
-		m_outOfDate = IsServerOutOfDate();
-	}
-
-	if (m_restartNeeded || m_scheduledRestartNeeded || m_outOfDate)
-	{
-		Msg("[AutoRestart] Restart pending, shutting down server.\n");
-		ArmQuitWatchdog();
-		g_pEngineServer2->ServerCommand("quit");
+		Quit("Restart pending at map change");
 	}
 
 	return {KHook::Action::Ignore};
@@ -405,28 +370,10 @@ KHook::Return<void> AutoRestartPlugin::Hook_StartupServer(INetworkServerService 
 KHook::Return<void> AutoRestartPlugin::Hook_ClientDisconnect(ISource2GameClients *, CPlayerSlot slot, ENetworkDisconnectionReason reason,
 															 const char *pszName, uint64 xuid, const char *pszNetworkID)
 {
-	if (!m_outOfDate)
+	if (RestartPending() && CountHumanPlayers(slot.Get()) == 0)
 	{
-		m_outOfDate = IsServerOutOfDate();
+		Quit("Last player left with restart pending");
 	}
-
-	if (!(m_restartNeeded || m_scheduledRestartNeeded || m_outOfDate))
-	{
-		return {KHook::Action::Ignore};
-	}
-
-	int leaving = slot.Get();
-	for (int i = 0; i < ABSOLUTE_PLAYER_LIMIT; i++)
-	{
-		if (i != leaving && g_pEngineServer2->GetPlayerNetInfo(CPlayerSlot(i)) != nullptr)
-		{
-			return {KHook::Action::Ignore};
-		}
-	}
-
-	Msg("[AutoRestart] Last player left with restart pending, shutting down server.\n");
-	ArmQuitWatchdog();
-	g_pEngineServer2->ServerCommand("quit");
 
 	return {KHook::Action::Ignore};
 }
@@ -451,16 +398,12 @@ void AutoRestartPlugin::WatcherLoop()
 		}
 
 		// Hibernating means empty; frames still running means the signal is stale.
-		bool framesStopped = Plat_FloatTime() - m_lastFrameTime >= kWatcherIntervalSeconds;
-		if (m_hibernating && framesStopped && (m_scheduledRestartNeeded || CheckDailyRestart() || IsOutOfDateSnapshot()))
+		bool framesStopped = Plat_FloatTime() - m_lastFrameTime >= kFrameStallSeconds;
+		if (m_hibernating && framesStopped && (m_scheduledRestartNeeded || CheckDailyRestart() || IsServerOutOfDate()))
 		{
 			Msg("[AutoRestart] Restart due while hibernating, restarting idle server.\n");
 			ArmQuitWatchdog();
-#ifdef _WIN32
-			std::raise(SIGTERM);
-#else
 			kill(getpid(), SIGTERM);
-#endif
 			return;
 		}
 	}

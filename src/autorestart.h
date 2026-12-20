@@ -4,14 +4,14 @@
 
 #include <engine2/isource2server.h>
 #include <engine2/ivengineserver2.h>
+#include <engine2/gamesessionconfiguration.h>
 #include <engine2/inetworkserverservice.h>
-#include <engine2/networkgameserverbase.h>
 #include <playerslot.h>
-#include "networksystem/inetworkserializer.h"
+
+#include "version_gen.h"
 
 #include <atomic>
 #include <condition_variable>
-#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -20,48 +20,45 @@
 class AutoRestartPlugin : public ISmmPlugin, public IMetamodListener
 {
 public:
+	AutoRestartPlugin();
+
 	bool Load(PluginId id, ISmmAPI *ismm, char *error, size_t maxlen, bool late) override;
 	bool Unload(char *error, size_t maxlen) override;
 
-public:
-	AutoRestartPlugin();
-
-public:
 	KHook::Return<void> Hook_GameFrame(ISource2Server *, bool simulating, bool bFirstTick, bool bLastTick);
 	KHook::Return<void> Hook_StartupServer(INetworkServerService *, const GameSessionConfiguration_t &config, ISource2WorldSession *, const char *);
 	KHook::Return<void> Hook_ClientDisconnect(ISource2GameClients *, CPlayerSlot slot, ENetworkDisconnectionReason reason, const char *pszName,
 											  uint64 xuid, const char *pszNetworkID);
 	KHook::Return<void> Hook_ServerHibernationUpdate(ISource2Server *, bool bHibernating);
 
-public:
 	const char *GetAuthor() override
 	{
-		return "jvnipers";
+		return PLUGIN_AUTHOR;
 	}
 
 	const char *GetName() override
 	{
-		return "Auto Restart";
+		return PLUGIN_DISPLAY_NAME;
 	}
 
 	const char *GetDescription() override
 	{
-		return "Auto restart the server when a game/plugin update is detected, or at a configured daily time. Meant to be used with cs2docker.";
+		return PLUGIN_DESCRIPTION;
 	}
 
 	const char *GetURL() override
 	{
-		return "https://github.com/FemboyKZ/cs2docker-autorestart";
+		return PLUGIN_URL;
 	}
 
 	const char *GetLicense() override
 	{
-		return "AGPL-3.0";
+		return PLUGIN_LICENSE;
 	}
 
 	const char *GetVersion() override
 	{
-		return "1.4.12";
+		return PLUGIN_FULL_VERSION;
 	}
 
 	const char *GetDate() override
@@ -71,36 +68,35 @@ public:
 
 	const char *GetLogTag() override
 	{
-		return "AutoRestart";
+		return PLUGIN_LOGTAG;
 	}
 
 private:
 	void CheckAndRestart();
-	bool IsServerOutOfDate();
+	// Unthrottled: map changes and disconnects are rare.
+	bool RestartPending();
+	// Thread-safe.
+	bool IsServerOutOfDate() const;
 	bool CheckDailyRestart() const;
-	int CountHumanPlayers() const;
+	int CountHumanPlayers(int excludeSlot = -1) const;
 	void PrintToChatAll(const char *msg);
+	void Quit(const char *reason);
 
 	std::map<std::string, std::string> ReadPluginVersions() const;
-
-	// Records the current mtime.
-	bool VersionFileUnchanged(const std::string &path);
 
 	// Restarts a hibernating server, where GameFrame is frozen. Never calls into the engine.
 	void WatcherLoop();
 
-	// Thread-safe: skips the mtime cache.
-	bool IsOutOfDateSnapshot() const;
-
 	std::string m_buildVersion;
 	std::map<std::string, std::string> m_pluginVersions; // snapshot taken at load
 
-	bool m_restartNeeded = false;
+	// Reset by Load: -z nodelete keeps this object across reloads.
+	bool m_warned = false; // players told about the pending restart
+	bool m_quitting = false;
 	std::atomic<bool> m_scheduledRestartNeeded {false};
 
 	bool m_outOfDate = false;
-	double m_lastVersionCheckTime = 0.0;                                    // Plat_FloatTime()
-	std::map<std::string, std::filesystem::file_time_type> m_versionMtimes; // path -> last-seen mtime
+	double m_lastVersionCheckTime = 0.0; // Plat_FloatTime()
 
 	bool m_hasDailyRestart = false;
 	int m_dailyRestartSeconds = 0;               // seconds since UTC midnight
@@ -109,7 +105,7 @@ private:
 	double m_lastCheckTime = 0.0; // Plat_FloatTime()
 	int m_startupCount = 0;       // the first is the boot map
 
-	// The engine never reports the wake-up when players carry over a map change: m_lastFrameTime confirms frames stopped.
+	// Stays set when players carry over a map change: GameFrame clears it, m_lastFrameTime confirms frames stopped.
 	std::atomic<bool> m_hibernating {false};
 	std::atomic<double> m_lastFrameTime {0.0};
 	std::atomic<bool> m_stopWatcher {false};

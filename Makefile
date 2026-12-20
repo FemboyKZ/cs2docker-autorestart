@@ -30,20 +30,20 @@ build:
 	@if docker info >/dev/null 2>&1; then \
 		docker compose run --rm build; \
 	elif [ "$$(uname -s)" = Linux ]; then \
-		mkdir -p build && cd build && $(PYTHON) ../configure.py --enable-optimize --symbol-files && ambuild; \
+		sh build.sh; \
 	else \
 		echo "build: skipped, docker isn't running and this isn't a Linux host"; \
 	fi
 
 # Docker builds into output/, a native build into build/.
 release: clean-dist
-	@ver=$$(git describe --tags --always); pkg=; \
+	@ver=$$(git describe --tags --always); pkg=; bin=; \
 	for d in output build; do \
 		set -- $$d/package/addons/*/bin/linuxsteamrt64/*; \
-		if [ -f "$$1" ]; then pkg=$$d/package; bin=$$1; break; fi; \
+		if [ -f "$$1" ] && { [ -z "$$bin" ] || [ "$$1" -nt "$$bin" ]; }; then pkg=$$d/package; bin=$$1; fi; \
 	done; \
 	if [ -z "$$pkg" ]; then echo "release: no build found, run make build"; exit 1; fi; \
-	if [ -n "$$(find src -newer $$bin -type f | head -n 1)" ]; then \
+	if [ -n "$$(find src AMBuildScript AMBuilder PackageScript plugin-metadata.json -newer $$bin -type f | head -n 1)" ]; then \
 		echo "release: warning, $$bin is older than the sources: run make build"; \
 	fi; \
 	$(PYTHON) -c "import shutil, sys; print(shutil.make_archive(*sys.argv[1:]))" \

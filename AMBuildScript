@@ -121,17 +121,7 @@ class MMSPluginConfig(object):
         self.all_targets = []
         self.target_archs = set()
 
-        self.metadata = {
-            "name": "autorestart",
-            "alias": "autorestart",
-            "display_name": "AutoRestart",
-            "description": "Auto restart the server when a game/plugin update is detected (cs2docker)",
-            "author": "jvnipers",
-            "url": "https://github.com/FemboyKZ/cs2docker-autorestart",
-            "log_tag": "AutoRestart",
-            "license": "AGPL-3.0",
-            "version": "{{parsed-version}}",
-        }
+        self.metadata = {}
 
         if builder.options.targets:
             target_archs = builder.options.targets.split(",")
@@ -235,6 +225,7 @@ extern const char* PLUGIN_REVISION_COUNT;
 
         direct_head, git_head_path = getGitHeadPath()
         shorthash = longhash = revision_count = "0"
+        describe = "0.0.0"
         if direct_head and git_head_path:
             # Force track head changes to trigger recompilation
             builder.AddConfigureFile(git_head_path)
@@ -245,6 +236,14 @@ extern const char* PLUGIN_REVISION_COUNT;
                 ["git", "log", "--pretty=format:%h:%H", "-n", "1"]
             )
             shorthash, longhash = revision_hash.split(":")
+            # Fails without a reachable tag, as in a shallow clone.
+            try:
+                describe = runAndReturn(["git", "describe", "--tags"])
+            except Exception:
+                pass
+
+        if "{{git-describe}}" in version:
+            version = version.replace("{{git-describe}}", describe)
 
         if "{{git-shorthash}}" in version:
             version = version.replace("{{git-shorthash}}", shorthash)
@@ -289,21 +288,8 @@ const char *PLUGIN_REVISION_COUNT = \"{revision_count}\";
             self.configureCXX(cxx)
 
     def configurePluginMetadata(self):
-        plugin_metadata_path = os.path.join(builder.sourcePath, "plugin-metadata.json")
-
-        if not os.path.exists(plugin_metadata_path):
-            with open(plugin_metadata_path, "w") as f:
-                json.dump(self.metadata, f, indent=4)
-        else:
-            obj = None
-            with open(plugin_metadata_path, "r") as f:
-                obj = json.load(f)
-                self.metadata.update(obj)
-
-            # If some fields are missing, add them back in from a sample metadata
-            if len(obj) < len(self.metadata):
-                with open(plugin_metadata_path, "w") as f:
-                    json.dump(self.metadata, f, indent=4)
+        with open(os.path.join(builder.sourcePath, "plugin-metadata.json"), "r") as f:
+            self.metadata = json.load(f)
 
         self.generateVersioningHeaders()
         self.generateVersionLib()

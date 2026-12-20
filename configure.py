@@ -1,9 +1,9 @@
-# vim: set sts=2 ts=8 sw=2 tw=99 et:
+# vim: set sts=4 ts=8 sw=4 tw=99 et:
 import sys
 
 try:
     from ambuild2 import run, util
-except:
+except ImportError:
     try:
         import ambuild
 
@@ -11,7 +11,7 @@ except:
             "It looks like you have AMBuild 1 installed, but this project uses AMBuild 2.\n"
         )
         sys.stderr.write("Upgrade to the latest version of AMBuild to continue.\n")
-    except:
+    except ImportError:
         sys.stderr.write("AMBuild must be installed to build this project.\n")
         sys.stderr.write("http://www.alliedmods.net/ambuild\n")
     sys.exit(1)
@@ -64,7 +64,7 @@ parser.options.add_argument(
     default="cs2",
     dest="sdks",
     help='Build against specified SDKs; valid args are "all", "present", or '
-    'comma-delimited list of engine names (default: "all")',
+    'comma-delimited list of engine names (default: "cs2")',
 )
 parser.options.add_argument(
     "--targets",
@@ -73,10 +73,6 @@ parser.options.add_argument(
     default="x86_64",
     help="Override the target architecture (use commas to separate multiple targets).",
 )
-# AddressSanitizer Instructions:
-# Copy devtools/dlhook/libasan.so.dlhook.so to the server
-# Run server with LD_PRELOAD="/path/to/libasan.so.dlhook.so /usr/lib/clang/11/lib/linux/libclang_rt.asan-x86_64.so" (for SteamRT3)
-# Note this may break some std functionality
 parser.options.add_argument(
     "--asan",
     action="store_const",

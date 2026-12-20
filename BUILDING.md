@@ -36,9 +36,7 @@ cd cs2docker-autorestart
 docker compose run --rm build
 
 # Native:
-mkdir -p build && cd build
-python3 ../configure.py --enable-optimize
-ambuild
+sh build.sh
 ```
 
 The package is in `output/package/` (Docker) or `build/package/` (native).

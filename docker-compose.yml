@@ -5,4 +5,4 @@ services:
     volumes:
       - .:/app
       - ./output:/app/build
-    command: /bin/bash ./docker-entrypoint.sh
+    command: /bin/sh -c "git config --global --add safe.directory /app && sh build.sh"

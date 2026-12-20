@@ -6,17 +6,20 @@ Intended to be used with [CS2Docker](https://github.com/FemboyKZ/cs2docker), wil
 
 ## Behaviour
 
-Every 10 seconds the plugin checks whether a restart is warranted:
+A restart is due when:
 
 - **Out of date** - `/watchdog/cs2/latest.txt` differs from the `build_ver` env var,
-  or any `/watchdog/layers/*/latest.txt` changed since the plugin loaded.
+  or a `/watchdog/layers/*/latest.txt` differs from its value when the plugin loaded (checked every 60 seconds).
 - **Daily restart** - the current UTC time has passed `daily_restart_time` (once per day).
-- **Already scheduled** - a daily restart was previously triggered.
 
-When a restart is warranted:
+The server then restarts:
 
-- If there are **no players**, it runs `quit` immediately.
-- Otherwise it prints a chat warning once and waits; it then runs `quit` at the next map change.
+- right away if there are **no players**, or once the last player leaves;
+- at the **next map change** otherwise, after one chat warning;
+- while **hibernating**, within a minute of the restart falling due.
+
+A restart is a process exit, which CS2Docker relaunches. If shutdown stalls, the plugin forces the exit after 60 seconds.
+With players online and no map change, a restart can wait indefinitely.
 
 ## Configuration
 

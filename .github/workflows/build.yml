@@ -40,27 +40,14 @@ jobs:
           git config --global --add safe.directory "*"
           FORCE=1 bash setup.sh
 
-      - name: Configure
-        run: |
-          mkdir -p build && cd build
-          python3 ../configure.py \
-            --enable-optimize \
-            --symbol-files
-
       - name: Build
-        working-directory: build
-        run: ambuild
-
-      - name: Stage package
-        run: |
-          mkdir -p staging/addons
-          cp -r build/package/addons/* staging/addons/
+        run: sh build.sh
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: autorestart-${{ matrix.runtime }}
-          path: staging
+          path: build/package
 
       - name: Upload symbols
         uses: actions/upload-artifact@v7
@@ -77,6 +64,9 @@ jobs:
       contents: write
 
     steps:
+      - name: Clean workspace
+        run: rm -rf autorestart-* symbols
+
       - name: Download SteamRT3 artifact
         uses: actions/download-artifact@v8
         with:
