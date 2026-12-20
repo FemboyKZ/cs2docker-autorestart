@@ -61,7 +61,7 @@ public:
 
 	const char *GetVersion() override
 	{
-		return "1.4.11";
+		return "1.4.12";
 	}
 
 	const char *GetDate() override
