@@ -3,7 +3,7 @@
 #include "shareddefs.h"
 
 #include "engine2/igameeventsystem.h"
-#include "interfaces/interfaces.h" // provides g_pSource2Server, g_pSource2GameClients, g_pNetworkServerService, g_pNetworkMessages
+#include "interfaces/interfaces.h"
 #include "networksystem/inetworkmessages.h"
 
 #include "tier0/dbg.h"
@@ -23,7 +23,7 @@
 #include <string>
 #include <filesystem>
 #ifndef _WIN32
-#include <unistd.h> // getpid (POSIX); cs2docker runs on Linux
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -39,13 +39,11 @@ PLUGIN_EXPOSE(AutoRestartPlugin, g_AutoRestartPlugin);
 
 static const char *kBuildVersionFile = "/watchdog/cs2/latest.txt";
 static const char *kLayersDir = "/watchdog/layers";
-static const double kVersionCheckInterval = 60.0; // seconds, GameFrame version poll
-static const int kWatcherIntervalSeconds = 30;    // background poll cadence while hibernating
+static const double kVersionCheckInterval = 60.0; // seconds
+static const int kWatcherIntervalSeconds = 30;
 static const int kQuitTimeoutSeconds = 60;
 
-// Engine shutdown can wedge after plugins unload (another plugin's thread, Steam, etc.),
-// leaving a dead server that cs2docker never relaunches. Force exit 0 so its loop restarts us.
-// The thread only touches its own stack, and the .so is linked nodelete, so plugin unload is safe.
+// Shutdown can wedge after plugins unload, and cs2docker relaunches only on exit. Survives unload: the .so is nodelete.
 static void ArmQuitWatchdog()
 {
 	static std::atomic<bool> armed {false};
@@ -115,10 +113,9 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 	}
 	m_buildVersion = Trim(buildVer);
 
-	// Snapshot current plugin versions from the watchdog layer latest.txt files.
 	m_pluginVersions = ReadPluginVersions();
 
-	// Parse optional daily restart time (UTC, "HH:mm" or "HH:mm:ss").
+	// UTC, HH:mm or HH:mm:ss
 	const char *dailyStr = std::getenv("daily_restart_time");
 	if (dailyStr && *dailyStr)
 	{
@@ -136,8 +133,7 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 		}
 	}
 
-	// On a late load the boot map's StartupServer already fired,
-	// count it as seen so the next map change isn't mistaken for the initial boot.
+	// The boot map's StartupServer already fired.
 	if (late)
 	{
 		m_startupCount = 1;
@@ -153,7 +149,6 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 	m_lastCheckTime = 0.0;
 	m_lastVersionCheckTime = -kVersionCheckInterval;
 
-	// Watch for updates while the server hibernates, where GameFrame is frozen.
 	m_watcherThread = std::thread(&AutoRestartPlugin::WatcherLoop, this);
 
 	Msg("[AutoRestart] Loaded. build_ver=%s, daily_restart=%s\n", m_buildVersion.c_str(), m_hasDailyRestart ? "on" : "off");
@@ -163,7 +158,6 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 
 bool AutoRestartPlugin::Unload(char *error, size_t maxlen)
 {
-	// Stop the watcher thread before tearing down hooks.
 	{
 		std::lock_guard<std::mutex> lock(m_watcherMutex);
 		m_stopWatcher = true;
@@ -212,7 +206,6 @@ bool AutoRestartPlugin::VersionFileUnchanged(const std::string &path)
 	auto mt = fs::last_write_time(path, ec);
 	if (ec)
 	{
-		// Can't stat
 		return false;
 	}
 	auto it = m_versionMtimes.find(path);
@@ -226,7 +219,6 @@ bool AutoRestartPlugin::VersionFileUnchanged(const std::string &path)
 
 bool AutoRestartPlugin::IsServerOutOfDate()
 {
-	// Build version: only re-read when the file's mtime has moved.
 	if (!VersionFileUnchanged(kBuildVersionFile))
 	{
 		std::string latestBuild = ReadFileTrimmed(kBuildVersionFile);
@@ -236,8 +228,6 @@ bool AutoRestartPlugin::IsServerOutOfDate()
 		}
 	}
 
-	// Plugin layers: iterate the names captured at startup and
-	// skip any whose latest.txt mtime is unchanged since we last looked.
 	for (const auto &[name, startupVer] : m_pluginVersions)
 	{
 		std::string path = std::string(kLayersDir) + "/" + name + "/latest.txt";
@@ -281,8 +271,8 @@ bool AutoRestartPlugin::CheckDailyRestart() const
 	}
 
 	std::time_t now = std::time(nullptr);
-	int today = static_cast<int>(now / 86400);    // days since epoch (UTC)
-	int secOfDay = static_cast<int>(now % 86400); // seconds since UTC midnight
+	int today = static_cast<int>(now / 86400);
+	int secOfDay = static_cast<int>(now % 86400);
 
 	return today > m_lastDailyRestartDay && secOfDay >= m_dailyRestartSeconds;
 }
@@ -390,8 +380,7 @@ KHook::Return<void> AutoRestartPlugin::Hook_GameFrame(ISource2Server *, bool sim
 KHook::Return<void> AutoRestartPlugin::Hook_StartupServer(INetworkServerService *, const GameSessionConfiguration_t &config, ISource2WorldSession *,
 														  const char *)
 {
-	// The first StartupServer call is the initial boot map; ignore it so we don't quit immediately.
-	// Subsequent calls are map changes.
+	// The first call is the boot map.
 	m_startupCount++;
 	if (m_startupCount <= 1)
 	{
@@ -461,8 +450,7 @@ void AutoRestartPlugin::WatcherLoop()
 			}
 		}
 
-		// A hibernating server is empty, so any pending or due restart can happen right away.
-		// Frames still running means the hibernation signal is stale and players may be on.
+		// Hibernating means empty; frames still running means the signal is stale.
 		bool framesStopped = Plat_FloatTime() - m_lastFrameTime >= kWatcherIntervalSeconds;
 		if (m_hibernating && framesStopped && (m_scheduledRestartNeeded || CheckDailyRestart() || IsOutOfDateSnapshot()))
 		{

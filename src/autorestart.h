@@ -1,11 +1,3 @@
-/**
- * AutoRestart - Metamod:Source 2.0 plugin
- *
- * Restarts the CS2 server when a game/plugin update is detected
- * (via cs2docker's /watchdog version files) or at a configured daily time.
- * Meant to be used with cs2docker.
- */
-
 #pragma once
 
 #include <ISmmPlugin.h>
@@ -34,14 +26,14 @@ public:
 public:
 	AutoRestartPlugin();
 
-public: // hooks
+public:
 	KHook::Return<void> Hook_GameFrame(ISource2Server *, bool simulating, bool bFirstTick, bool bLastTick);
 	KHook::Return<void> Hook_StartupServer(INetworkServerService *, const GameSessionConfiguration_t &config, ISource2WorldSession *, const char *);
 	KHook::Return<void> Hook_ClientDisconnect(ISource2GameClients *, CPlayerSlot slot, ENetworkDisconnectionReason reason, const char *pszName,
 											  uint64 xuid, const char *pszNetworkID);
 	KHook::Return<void> Hook_ServerHibernationUpdate(ISource2Server *, bool bHibernating);
 
-public: // ISmmPlugin metadata
+public:
 	const char *GetAuthor() override
 	{
 		return "jvnipers";
@@ -83,7 +75,6 @@ public: // ISmmPlugin metadata
 	}
 
 private:
-	// Ported from the C# OnTimerCallback / OnMapEnd logic.
 	void CheckAndRestart();
 	bool IsServerOutOfDate();
 	bool CheckDailyRestart() const;
@@ -92,18 +83,13 @@ private:
 
 	std::map<std::string, std::string> ReadPluginVersions() const;
 
-	// True if the version file at path is unchanged (by mtime) since last checked;
-	// records the current mtime as a side effect.
-	// Lets IsServerOutOfDate() skip re-reading files that haven't moved.
+	// Records the current mtime.
 	bool VersionFileUnchanged(const std::string &path);
 
-	// While the server hibernates GameFrame is frozen, so the normal restart path can't run.
-	// This thread polls for a pending/due restart (update, daily time) and, while hibernating,
-	// signals the process to shut down for relaunch. It never calls into the engine.
+	// Restarts a hibernating server, where GameFrame is frozen. Never calls into the engine.
 	void WatcherLoop();
 
-	// Thread-safe out-of-date check:
-	// reads only the immutable startup snapshot (m_buildVersion, m_pluginVersions) plus the files, never the mtime cache.
+	// Thread-safe: skips the mtime cache.
 	bool IsOutOfDateSnapshot() const;
 
 	std::string m_buildVersion;
@@ -113,20 +99,17 @@ private:
 	std::atomic<bool> m_scheduledRestartNeeded {false};
 
 	bool m_outOfDate = false;
-	double m_lastVersionCheckTime = 0.0;                                    // Plat_FloatTime() of last version-file poll
+	double m_lastVersionCheckTime = 0.0;                                    // Plat_FloatTime()
 	std::map<std::string, std::filesystem::file_time_type> m_versionMtimes; // path -> last-seen mtime
 
 	bool m_hasDailyRestart = false;
 	int m_dailyRestartSeconds = 0;               // seconds since UTC midnight
-	std::atomic<int> m_lastDailyRestartDay {-1}; // days since unix epoch (UTC) of last daily restart
+	std::atomic<int> m_lastDailyRestartDay {-1}; // days since unix epoch
 
-	double m_lastCheckTime = 0.0; // Plat_FloatTime() of last 10s tick
-	int m_startupCount = 0;       // number of StartupServer calls seen (first == initial boot map)
+	double m_lastCheckTime = 0.0; // Plat_FloatTime()
+	int m_startupCount = 0;       // the first is the boot map
 
-	// Background watcher state. m_hibernating is the engine's hibernation signal (set from Hook_ServerHibernationUpdate);
-	// the thread only acts while it's true.
-	// The engine reports hibernation on a map change and never reports the wake-up when players carry over,
-	// so the signal alone can be stale; m_lastFrameTime (Plat_FloatTime() of the last GameFrame) confirms frames really stopped.
+	// The engine never reports the wake-up when players carry over a map change: m_lastFrameTime confirms frames stopped.
 	std::atomic<bool> m_hibernating {false};
 	std::atomic<double> m_lastFrameTime {0.0};
 	std::atomic<bool> m_stopWatcher {false};
