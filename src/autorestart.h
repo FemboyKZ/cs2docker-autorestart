@@ -109,10 +109,6 @@ private:
 	std::string m_buildVersion;
 	std::map<std::string, std::string> m_pluginVersions; // snapshot taken at load
 
-	std::string m_discordWebhook;   // optional Discord webhook URL (env: discord_webhook)
-	std::string m_serverName;       // optional server name for notifications (env: server_name)
-	bool m_discordNotified = false; // ensures we post to Discord only once per restart decision
-
 	bool m_restartNeeded = false;
 	std::atomic<bool> m_scheduledRestartNeeded {false};
 
@@ -126,10 +122,6 @@ private:
 
 	double m_lastCheckTime = 0.0; // Plat_FloatTime() of last 10s tick
 	int m_startupCount = 0;       // number of StartupServer calls seen (first == initial boot map)
-
-	// Empty-server quit is delayed so the async Discord webhook has time to flush.
-	std::atomic<bool> m_quitPending {false};
-	double m_quitAtTime = 0.0; // Plat_FloatTime() at which to issue the deferred quit
 
 	// Background watcher state. m_hibernating is the engine's hibernation signal (set from Hook_ServerHibernationUpdate);
 	// the thread only acts while it's true.

@@ -1,5 +1,4 @@
 #include "autorestart.h"
-#include "discord.h"
 #include "recipientfilter.h"
 #include "shareddefs.h"
 
@@ -137,20 +136,6 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 		}
 	}
 
-	// Optional Discord webhook for restart notifications.
-	const char *webhook = std::getenv("discord_webhook");
-	if (webhook && *webhook)
-	{
-		m_discordWebhook = Trim(webhook);
-	}
-
-	// Optional server name shown in the Discord notification.
-	const char *serverName = std::getenv("server_name");
-	if (serverName && *serverName)
-	{
-		m_serverName = Trim(serverName);
-	}
-
 	// On a late load the boot map's StartupServer already fired,
 	// count it as seen so the next map change isn't mistaken for the initial boot.
 	if (late)
@@ -171,8 +156,7 @@ bool AutoRestartPlugin::Load(PluginId id, ISmmAPI *ismm, char *error, size_t max
 	// Watch for updates while the server hibernates, where GameFrame is frozen.
 	m_watcherThread = std::thread(&AutoRestartPlugin::WatcherLoop, this);
 
-	Msg("[AutoRestart] Loaded. build_ver=%s, daily_restart=%s, discord=%s\n", m_buildVersion.c_str(), m_hasDailyRestart ? "on" : "off",
-		m_discordWebhook.empty() ? "off" : "on");
+	Msg("[AutoRestart] Loaded. build_ver=%s, daily_restart=%s\n", m_buildVersion.c_str(), m_hasDailyRestart ? "on" : "off");
 
 	return true;
 }
@@ -373,34 +357,11 @@ void AutoRestartPlugin::CheckAndRestart()
 	bool scheduled = isDailyRestartDue || m_scheduledRestartNeeded;
 	const char *reason = scheduled ? "Scheduled daily restart" : "Server update";
 
-	// Notify Discord once per restart decision.
-	if (!m_discordNotified && !m_discordWebhook.empty())
-	{
-		m_discordNotified = true;
-		int color = scheduled ? 0x3498DB : 0xE67E22; // blue for daily, orange for update
-		char desc[256];
-		if (numPlayers == 0)
-		{
-			V_snprintf(desc, sizeof(desc), "%s - server empty, restarting now.", reason);
-		}
-		else
-		{
-			V_snprintf(desc, sizeof(desc), "%s - %d player%s online, restarting once empty or at next map change.", reason, numPlayers,
-					   numPlayers == 1 ? "" : "s");
-		}
-		const char *title = m_serverName.empty() ? "AutoRestart" : m_serverName.c_str();
-		Discord_PostEmbed(m_discordWebhook, title, desc, color);
-	}
-
 	if (numPlayers == 0)
 	{
-		if (!m_quitPending)
-		{
-			double delay = m_discordWebhook.empty() ? 0.0 : 5.0;
-			m_quitPending = true;
-			m_quitAtTime = Plat_FloatTime() + delay;
-			Msg("[AutoRestart] %s: server empty, quitting in %.0fs.\n", reason, delay);
-		}
+		Msg("[AutoRestart] %s: server empty, shutting down server.\n", reason);
+		ArmQuitWatchdog();
+		g_pEngineServer2->ServerCommand("quit");
 	}
 	else if (!m_restartNeeded)
 	{
@@ -414,14 +375,6 @@ KHook::Return<void> AutoRestartPlugin::Hook_GameFrame(ISource2Server *, bool sim
 {
 	double now = Plat_FloatTime();
 	m_lastFrameTime.store(now);
-
-	if (m_quitPending && now >= m_quitAtTime)
-	{
-		Msg("[AutoRestart] Deferred quit firing, shutting down server.\n");
-		ArmQuitWatchdog();
-		g_pEngineServer2->ServerCommand("quit");
-		return {KHook::Action::Ignore};
-	}
 
 	if (now - m_lastCheckTime < 10.0)
 	{
@@ -511,7 +464,7 @@ void AutoRestartPlugin::WatcherLoop()
 		// A hibernating server is empty, so any pending or due restart can happen right away.
 		// Frames still running means the hibernation signal is stale and players may be on.
 		bool framesStopped = Plat_FloatTime() - m_lastFrameTime >= kWatcherIntervalSeconds;
-		if (m_hibernating && framesStopped && (m_quitPending || m_scheduledRestartNeeded || CheckDailyRestart() || IsOutOfDateSnapshot()))
+		if (m_hibernating && framesStopped && (m_scheduledRestartNeeded || CheckDailyRestart() || IsOutOfDateSnapshot()))
 		{
 			Msg("[AutoRestart] Restart due while hibernating, restarting idle server.\n");
 			ArmQuitWatchdog();
