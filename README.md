@@ -2,7 +2,7 @@
 
 A native **Metamod:Source 2.0** plugin that auto-restarts a CS2 server when a game or plugin update is detected, or at a configured daily time.
 
-Intended to be used with [CS2Docker](https://github.com/Szwagi/cs2docker), will not work on its own.
+Intended to be used with [CS2Docker](https://github.com/FemboyKZ/cs2docker), will not work on its own.
 
 ## Behaviour
 
