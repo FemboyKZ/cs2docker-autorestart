@@ -67,13 +67,6 @@ parser.options.add_argument(
     'comma-delimited list of engine names (default: "cs2")',
 )
 parser.options.add_argument(
-    "--targets",
-    type=str,
-    dest="targets",
-    default="x86_64",
-    help="Override the target architecture (use commas to separate multiple targets).",
-)
-parser.options.add_argument(
     "--asan",
     action="store_const",
     const="1",

@@ -38,7 +38,7 @@ jobs:
         shell: bash
         run: |
           git config --global --add safe.directory "*"
-          FORCE=1 bash setup.sh
+          FORCE=1 sh setup.sh
 
       - name: Build
         run: sh build.sh

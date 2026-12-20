@@ -3,7 +3,6 @@
 #include <ISmmPlugin.h>
 
 #include <engine2/isource2server.h>
-#include <engine2/ivengineserver2.h>
 #include <engine2/gamesessionconfiguration.h>
 #include <engine2/inetworkserverservice.h>
 #include <playerslot.h>
@@ -17,19 +16,13 @@
 #include <string>
 #include <thread>
 
-class AutoRestartPlugin : public ISmmPlugin, public IMetamodListener
+class AutoRestartPlugin : public ISmmPlugin
 {
 public:
 	AutoRestartPlugin();
 
 	bool Load(PluginId id, ISmmAPI *ismm, char *error, size_t maxlen, bool late) override;
 	bool Unload(char *error, size_t maxlen) override;
-
-	KHook::Return<void> Hook_GameFrame(ISource2Server *, bool simulating, bool bFirstTick, bool bLastTick);
-	KHook::Return<void> Hook_StartupServer(INetworkServerService *, const GameSessionConfiguration_t &config, ISource2WorldSession *, const char *);
-	KHook::Return<void> Hook_ClientDisconnect(ISource2GameClients *, CPlayerSlot slot, ENetworkDisconnectionReason reason, const char *pszName,
-											  uint64 xuid, const char *pszNetworkID);
-	KHook::Return<void> Hook_ServerHibernationUpdate(ISource2Server *, bool bHibernating);
 
 	const char *GetAuthor() override
 	{
@@ -72,23 +65,36 @@ public:
 	}
 
 private:
+	struct UtcTime
+	{
+		int day;      // days since the unix epoch
+		int secOfDay; // seconds since UTC midnight
+	};
+
+	static UtcTime NowUtc();
+
+	KHook::Return<void> Hook_GameFrame(ISource2Server *, bool simulating, bool bFirstTick, bool bLastTick);
+	KHook::Return<void> Hook_StartupServer(INetworkServerService *, const GameSessionConfiguration_t &config, ISource2WorldSession *, const char *);
+	KHook::Return<void> Hook_ClientDisconnect(ISource2GameClients *, CPlayerSlot slot, ENetworkDisconnectionReason reason, const char *pszName,
+											  uint64 xuid, const char *pszNetworkID);
+	KHook::Return<void> Hook_ServerHibernationUpdate(ISource2Server *, bool bHibernating);
+
 	void CheckAndRestart();
-	// Unthrottled: map changes and disconnects are rare.
-	bool RestartPending();
-	// Thread-safe.
-	bool IsServerOutOfDate() const;
-	bool CheckDailyRestart() const;
+	// Latches the daily and update flags; without forceVersionCheck the files are read at most every kVersionCheckInterval.
+	bool RestartPending(bool forceVersionCheck);
 	int CountHumanPlayers(int excludeSlot = -1) const;
-	void PrintToChatAll(const char *msg);
 	void Quit(const char *reason);
 
-	std::map<std::string, std::string> ReadPluginVersions() const;
+	// Thread-safe: the watcher thread calls these too.
+	bool IsServerOutOfDate() const;
+	bool IsDailyRestartDue(UtcTime now) const;
 
 	// Restarts a hibernating server, where GameFrame is frozen. Never calls into the engine.
 	void WatcherLoop();
 
 	std::string m_buildVersion;
-	std::map<std::string, std::string> m_pluginVersions; // snapshot taken at load
+	// latest.txt path to version. Read by the constructor, so once per process (nodelete): an update before a reload still counts.
+	const std::map<std::string, std::string> m_layerVersions;
 
 	// Reset by Load: -z nodelete keeps this object across reloads.
 	bool m_warned = false; // players told about the pending restart
@@ -99,16 +105,15 @@ private:
 	double m_lastVersionCheckTime = 0.0; // Plat_FloatTime()
 
 	bool m_hasDailyRestart = false;
-	int m_dailyRestartSeconds = 0;               // seconds since UTC midnight
-	std::atomic<int> m_lastDailyRestartDay {-1}; // days since unix epoch
+	int m_dailyRestartSeconds = 0; // seconds since UTC midnight
+	std::atomic<int> m_lastDailyRestartDay {-1};
 
 	double m_lastCheckTime = 0.0; // Plat_FloatTime()
-	int m_startupCount = 0;       // the first is the boot map
 
 	// Stays set when players carry over a map change: GameFrame clears it, m_lastFrameTime confirms frames stopped.
 	std::atomic<bool> m_hibernating {false};
 	std::atomic<double> m_lastFrameTime {0.0};
-	std::atomic<bool> m_stopWatcher {false};
+	bool m_stopWatcher = false; // guarded by m_watcherMutex
 	std::thread m_watcherThread;
 	std::mutex m_watcherMutex;
 	std::condition_variable m_watcherCv;
